@@ -21,8 +21,10 @@ no buy/sell recommendations, no financial advice.
 - No verified KSE-100 file exists. Nothing may be called "KSE-100".
   Market context uses a **market proxy**: equal-weighted mean daily return
   across the 15 tickers (and its rolling volatility), computed only from
-  data up to date t. If a verified KSE-100 file is later supplied, this
-  section is revised with Danial's approval.
+  data up to date t, with any ticker's return set to missing on dates
+  where it is jump-flagged (|daily return| > 10.1%) so corporate actions
+  do not contaminate the proxy. If a verified KSE-100 file is later
+  supplied, this section is revised with Danial's approval.
 - Cleaning: parse dates, drop exact duplicates, flag invalid prices
   (non-positive OHLC, high < low), report missing values; never silently
   fabricate or fill prices. Corporate-action-like jumps (|daily return| >
@@ -30,46 +32,63 @@ no buy/sell recommendations, no financial advice.
   not adjusted, unless Danial approves a treatment.
 
 ## 3. Risk labels (answer key — only place future data is allowed)
+Implemented Gate B (`src/labels.py`, separate from feature code).
 For each ticker and date t:
-- Look at the next HORIZON_SESSIONS = 5 trading sessions (t+1 … t+5).
-- downside_pct = 100 × (close_t − min(low_{t+1..t+5})) / close_t.
-- Label: downside < 2% → Low (0); 2% ≤ downside < 5% → Medium (1);
-  downside ≥ 5% → High (2).
-- Rows without 5 future sessions have no label and are excluded from
-  training/evaluation (they may still be scored for "today's" prediction).
-- Label code lives in its own module, separate from feature code.
+- drop = max(0, (close_t − min(low_{t+1..t+5})) / close_t), horizon 5 sessions.
+- Label: drop < 2% → Low (0); 2% ≤ drop < 5% → Medium (1); drop ≥ 5% → High (2).
+  Boundary care: epsilon 1e-12 added before threshold comparison, so an
+  exact 2%/5% drop is Medium/High (tested at the boundaries).
+- Last 5 rows per ticker: label = −1 (no label).
+- Every row is kept. `label_valid` = False if no label OR a flagged jump
+  (|daily return| > 10.1%) falls inside t+1..t+5.
 
 ## 4. Features (clues — data up to and including t only)
-Per ticker, computed on ascending-sorted data:
-- Returns: ret_1d, ret_5d, ret_10d, ret_21d (close-to-close).
-- Rolling volatility: std of daily returns over 5/10/21 sessions (annualised ×√252 reported, raw used as feature consistently).
-- Drawdown: close / rolling 63-session max close − 1; distance from 21-session high.
-- Moving averages: close/SMA10 − 1, close/SMA21 − 1, close/SMA50 − 1, SMA10/SMA21 − 1.
-- RSI(14).
-- Volume: log volume, volume / 21-session mean volume, 5-session volume change.
-- Range: (high − low) / close; close position within day range.
-- Market proxy: proxy return 1d/5d, proxy rolling volatility 21d,
-  stock return minus proxy return (relative strength) 5d.
-- Ticker identity is NOT a feature in the pooled model (avoid memorising
-  tickers); a per-ticker analysis may be reported separately.
-Exact feature list is finalised in Stage 2 report; adding/removing features
-after that needs Danial's approval.
+Implemented Gate B (`src/features.py`). Ratios/returns only, never raw
+price levels; backward-looking per ticker; no center=True.
+- ret_1d/5d/10d/20d: close_t/close_{t−N} − 1.
+- vol_5/10/20: std (ddof=1) of trailing N daily returns.
+- drawdown_20/60: close_t / max(close_{t−N+1..t}) − 1.
+- close_sma5/20/50: close_t / SMA_N(close) − 1.
+- rsi_14: Wilder RSI(14), valid from session 15.
+- volume_ratio_20: volume_t / mean(volume_{t−19..t});
+  volume_change_5: volume_t/volume_{t−5} − 1.
+- Market proxy: mkt_ret_1d (equal-weight mean ret_1d across tickers that
+  date, excluding any ticker jump-flagged that date — its ret_1d is set
+  to missing before averaging), mkt_vol_20 (trailing 20-date std of the
+  cleaned mkt_ret_1d). Other tickers' rows on a jump date stay valid:
+  `feature_valid` depends only on feature NaNs and the ticker's own
+  jump-in-lookback.
+- Maximum lookback 60 sessions (drawdown_60); warm-up = first 59 rows/ticker.
+  `feature_valid` = False if any feature NaN or a flagged jump lies in
+  [t−59, t]. `valid = label_valid & feature_valid`.
+- Ticker identity is NOT a feature in the pooled model.
+Gate B changes vs Stage 0 draft: windows standardised to 5/10/20 (was
+5/10/21), drawdown 20/60 (was 63/21), SMA 5/20/50 (was 10/21/50),
+range/log-volume/relative-strength features dropped, flag columns added.
+Adding/removing features now needs Danial's approval.
 
 ## 5. Splits (no cheating)
 - Chronological by calendar date, pooled across tickers.
-- Fractions 70% train / 15% validation / 15% test (config SPLIT_FRACTIONS),
-  with a 5-trading-session embargo removed at each boundary so label
-  windows never overlap the next split. Never shuffle.
+- Fractions 70% train / 15% validation / 15% test (config SPLIT_FRACTIONS)
+  of the unique calendar dates of valid rows, same cutoffs for all tickers,
+  with 5 sessions removed on EITHER side of each boundary (Gate C
+  interpretation) so label windows never overlap the next split.
+  Embargoed rows belong to no split. Never shuffle.
 - Scalers/resamplers fitted on train only. Class imbalance handled with
   class_weight='balanced' (documented), not synthetic resampling, unless
   Danial approves otherwise.
 
 ## 6. Models
-- Baseline 1: Logistic Regression (multinomial, scaled features).
-- Baseline 2: historical-volatility threshold rule (threshold chosen on
-  validation only).
-- Main model: Random Forest (scikit-learn), tuned lightly on validation
-  (n_estimators, max_depth, min_samples_leaf) with seed 42.
+- Baseline 1: majority class of train, always predicted (Gate C addition).
+- Baseline 2: volatility rule on vol_20 with two cut points (train-quantile
+  grid, chosen by validation macro-F1 only).
+- Logistic Regression (multinomial, StandardScaler fit on train only,
+  class_weight balanced, C tuned on validation macro-F1).
+- Main model: Random Forest (unscaled, class_weight balanced_subsample),
+  small grid over n_estimators/max_depth/min_samples_leaf/max_features,
+  chosen by validation macro-F1 only, seed 42.
+- Test set evaluated exactly once after freezing, from a separate script
+  (src/evaluate_test.py) that refuses to overwrite its results file.
 - No other model families without Danial's approval (proposal scope).
 
 ## 7. Evaluation (held-out test, reported honestly)
@@ -107,3 +126,10 @@ No commits/pushes without Danial's approval.
 Project-defined labels (not official PSX ratings); historical data only,
 market regimes change; corporate actions unadjusted; market proxy ≠ KSE-100;
 probabilities are model estimates, not guarantees; not financial advice.
+Small ex-dividend price drops below the 10.1% jump threshold are not
+flagged, so they remain in the data and can contribute to features and
+downside labels as if they were ordinary market moves.
+MEBL, SYS and LUCK have missing-session gaps (longest gaps of 2, 2 and 5
+sessions respectively versus the union trading calendar), so some of
+their feature and label windows span slightly longer calendar periods
+and skip sessions that other tickers traded.
