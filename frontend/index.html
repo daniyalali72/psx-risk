@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PSX Stock Risk Prediction — CS351</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/plotly.min.js"></script>
+</head>
+<body>
+<header>
+  <h1>AI-Based Stock Risk Prediction — Pakistan Stock Exchange</h1>
+  <p class="disclaimer">⚠ Educational risk-analysis tool, <strong>not financial advice</strong>.
+  Risk labels (Low / Medium / High) are project-defined from the maximum downside over the
+  next 5 trading sessions; they are <strong>not official PSX ratings</strong>.
+  Market context uses an equal-weight <em>market proxy</em> across the 15 tracked stocks.</p>
+</header>
+<section class="controls">
+  <label>Ticker <select id="ticker"></select></label>
+  <label>Date <input type="date" id="date"></label>
+  <button id="go">Predict</button>
+  <span id="status"></span>
+</section>
+<section id="result" hidden>
+  <h2>Prediction: <span id="badge" class="badge"></span>
+      <span id="actual"></span></h2>
+  <p>Split: <span id="splitbadge" class="badge"></span> <span id="splitwarning"></span></p>
+  <div class="grid">
+    <div id="gauge"></div>
+    <div>
+      <h3>Class probabilities</h3>
+      <table id="probs"></table>
+      <h3>Top contributing features <small>(indicative, not causal)</small></h3>
+      <table id="features"></table>
+    </div>
+  </div>
+</section>
+<p id="noclean" class="noclean" hidden></p>
+<section>
+  <h2>Price, moving averages, RSI and volume</h2>
+  <div id="chart"></div>
+</section>
+<section>
+  <h2>Prediction history (SQLite)</h2>
+  <table id="history"></table>
+</section>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -96,7 +96,10 @@ Adding/removing features now needs Danial's approval.
   High-risk precision and recall (headline), confusion matrix,
   one-vs-rest PR-AUC per class where class support permits.
 - Compare LR vs RF vs volatility baseline in one table.
-- If RF does not beat a baseline, say so plainly.
+- Report RF vs baselines with numbers; claim no superiority unless a
+  difference exceeds a date-block bootstrap 95% interval on saved
+  predictions. Small differences whose bootstrap interval includes zero are reported
+  as "no statistically detectable difference" with the interval.
 
 ## 8. Application
 - Backend: FastAPI (`src/api.py`): list tickers, latest prediction per

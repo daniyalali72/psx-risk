@@ -7,3 +7,4 @@ plotly
 fastapi
 uvicorn
 pytest
+httpx

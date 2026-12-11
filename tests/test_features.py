@@ -1,34 +1,41 @@
+"""Feature tests — fully self-contained synthetic data.
+
+Runs on a clean clone: no data/ dependency, no module-level skip.
+"""
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from features import add_features, FEATURE_COLUMNS, NON_MARKET_FEATURES  # noqa: E402
-from build_dataset import load_clean  # noqa: E402
 
-# Clean-clone behaviour: these tests need the processed dataset. On a fresh
-# clone (no data/processed/) skip the whole module with a clear message
-# instead of erroring at collection. Run the pipeline (see README
-# "Reproduce") to generate data/processed/prices_clean.csv.
-_CLEAN_PATH = (Path(__file__).resolve().parent.parent
-               / "data/processed/prices_clean.csv")
-if not _CLEAN_PATH.exists():
-    pytest.skip("data/processed/prices_clean.csv not present (clean clone): "
-                "place raw CSVs in data/raw/ and run src/data_pipeline.py "
-                "then src/build_dataset.py (see README Reproduce)",
-                allow_module_level=True)
 
-CLEAN = load_clean()
+def synthetic_clean(n=300, seed=11):
+    """Synthetic clean prices for 4 tickers (no jumps: returns clipped)."""
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range("2021-01-04", periods=n)
+    rows = []
+    for ticker in ("AAA", "BBB", "CCC", "DDD"):
+        rets = np.clip(rng.normal(0.0004, 0.012, n), -0.05, 0.05)
+        close = 100.0 * np.cumprod(1.0 + rets)
+        volume = rng.integers(500, 5000, n)
+        for d, c, v in zip(dates, close, volume):
+            rows.append({"date": d, "ticker": ticker, "open": c,
+                         "high": c * 1.01, "low": c * 0.99, "close": c,
+                         "volume": int(v)})
+    return pd.DataFrame(rows), dates
+
+
+CLEAN, DATES = synthetic_clean()
 
 
 def test_truncation_leakage():
     full = add_features(CLEAN)
-    cut_date = pd.Timestamp("2022-06-30")
+    cut_date = DATES[200]
     truncated = add_features(CLEAN[CLEAN["date"] <= cut_date])
-    for ticker in ["OGDC", "LUCK", "SYS"]:
+    for ticker in ["AAA", "BBB", "CCC"]:
         f = full[(full.ticker == ticker) & (full.date == cut_date)]
         t = truncated[(truncated.ticker == ticker) & (truncated.date == cut_date)]
         assert len(f) == len(t) == 1
@@ -40,10 +47,10 @@ def test_truncation_leakage():
 def test_per_ticker_isolation():
     base = add_features(CLEAN)
     modified = CLEAN.copy()
-    mask = modified.ticker == "OGDC"
+    mask = modified.ticker == "AAA"
     modified.loc[mask, ["open", "high", "low", "close"]] *= 1.5
     changed = add_features(modified)
-    for ticker in ["LUCK", "HBL"]:
+    for ticker in ["BBB", "CCC"]:
         b = base[base.ticker == ticker].reset_index(drop=True)
         c = changed[changed.ticker == ticker].reset_index(drop=True)
         pd.testing.assert_frame_equal(
@@ -74,7 +81,7 @@ def test_jump_in_lookback_invalidates_feature():
 
 def test_warmup_and_ratios_only():
     out = add_features(CLEAN)
-    ogdc = out[out.ticker == "OGDC"].reset_index(drop=True)
+    ogdc = out[out.ticker == "AAA"].reset_index(drop=True)
     assert ogdc["feature_valid"].iloc[59] or ogdc["jump_in_lookback"].iloc[59]
     # features are ratios/returns: drawdown in [-1, 0], rsi in [0, 100]
     assert out["drawdown_60"].dropna().between(-1, 0).all()
